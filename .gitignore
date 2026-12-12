@@ -1,0 +1,8 @@
+/build/
+/OJ/
+
+/*.md
+!/README.md
+!/Preview.md
+!/OurScheme.md
+/test/
