@@ -30,14 +30,17 @@ namespace{
     bool is_pair(const Datum& datum){
         return datum.getType() == Datum_Type::D_Pair;
     }
+
     std::string symbol_name(const Datum& datum){
         const auto symbol = std::static_pointer_cast<SymbolDatum>(datum.base);
         return symbol -> value;
     }
+
     std::pair<Datum,Datum> pair_cell(const Datum& datum){
-        const auto pair = std::static_pointer_cast<PairDatum>(datum);
+        const auto pair = std::static_pointer_cast<PairDatum>(datum.base);
         return pair -> value;
     }
+
     // 把一个 proper list 拍平成 vector。
     //
     // 例如 (a b c) 会得到 {a, b, c}。
@@ -52,13 +55,14 @@ namespace{
         while(is_pair(cur)){
             const std::pair<Datum,Datum> tmp = pair_cell(cur);
             elements.push_back(tmp.first);
-            cur = tmp.second();
+            cur = tmp.second;
         }
         if(!is_nil(cur)){
             fail(what + " must be a proper list");
         }
         return elements;
     }
+
      // lambda 形参解析结果：
     //   fixed 存固定参数，例如 (x y)     -> {"x", "y"}
     //   rest  存剩余参数，例如 (x . rest) -> {"x"} + rest = "rest"
@@ -75,6 +79,7 @@ namespace{
             fail("duplicate lambda parameter: " + name);
         }
     }
+
     // 解析 lambda 的形参 datum，支持三种形状：
     //   1. 单个符号：         args
     //   2. proper list：      (x y z)
@@ -106,6 +111,7 @@ namespace{
         if(is_nil(cur)) return fl;
         fail("lambda formals must be a proper or dotted list of symbols");
     }
+
     std::vector<std::string> formal_slots(const Formals& fl){
         std::vector<std::string> slots = fl.fixed;
         if(fl.rest){
@@ -113,18 +119,215 @@ namespace{
         }
         return slots;
     }
-    template <typename Nodetype,typename... Args>;
+
+    template <typename Nodetype,typename... Args>
     AST::ASTNode make_node(Args&&... args){
         const auto tmp = std::make_shared<Nodetype>(std::forward<Args>(args)...);
         return AST::ASTNode(static_pointer_cast<AST::ASTNodeBase>(tmp));
     }
+
+    AST::ASTNode analyze_expression(const Datum& datum,Frame::CompileEnv& environment,bool def);
+    //把一串表达式（begin 的 body、lambda 的 body、define 的函数体）变成一个ASTNode的vector返回？
+    //实际作用？
+    std::vector<AST::ASTNode> analyze_sequence(const std::vector<Datum>& expressions,
+    Frame::CompileEnv& environment,bool def){
+        std::vector<AST::ASTNode> nodes;
+        nodes.reserve(expressions.size());
+        for(const Datum& expression: expressions){
+            nodes.push_back(analyze_expression(expression,environment,def));
+        }
+        return nodes;
+    }
+
+    int reserve_global(Frame::CompileEnv& environment, const std::string& name)
+    {
+        const auto& locals = environment.local_vars;
+        //如果能找到，说明重复名字了，报错
+        if (std::find(locals.begin(), locals.end(), name) != locals.end()) {
+            fail("duplicate definition: " + name);
+        }
+        return environment.add(name).second;
+    }
+    
+    AST::ASTNode make_lambda(const Datum &formal_datum,const std::vector<Datum>& body,
+    Frame::CompileEnv& environment){
+        Formals formal = parse_formals(formal_datum);
+        Frame::CompileEnv local(&environment,formal_slots(formal));
+        std::vector<AST::ASTNode> ast_body = analyze_sequence(body,local,false);
+        return make_node<AST::LambdaNode>(formal.fixed,formal.rest,std::move(ast_body));
+    }
+
+    AST::ASTNode analyze_quote(const std::vector<Datum>& elements){
+        if(elements.size() != 2){
+            fail("quote expects exactly one datum");
+        }
+        return make_node<AST::QuoteNode>(elements[1]);
+    }
+
+    AST::ASTNode analyze_if(const std::vector<Datum>& elements,Frame::CompileEnv environment){
+        if(elements.size() != 3 && elements.size() != 4){
+            fail("if expects a test, a consequent, and an optional alternative");
+        }
+        AST::ASTNode test = analyze_expression(elements[1],environment,false);
+        AST::ASTNode consequent = analyze_expression(elements[2],environment,false);
+        std::optional<AST::ASTNode> alternative;
+        if(elements.size() == 4){
+            alternative = analyze_expression(elements[3],environment,false);
+        }
+        return make_node<AST::IfNode>(std::move(test),std::move(consequent),std::move(alternative));
+    }
+
+     AST::ASTNode analyze_begin(const std::vector<Datum>& elements,
+        Frame::CompileEnv& environment,bool definition_context){
+        if (elements.size() < 2) {
+            fail("begin expects at least one expression");
+        }
+        const std::vector<Datum> body(elements.begin() + 1, elements.end());
+        // begin 自身的定义上下文传给子表达式：
+        //   顶层的 (begin (define x 1) x) 允许定义；
+        //   表达式里的 (begin (define x 1) x) 不允许。
+        return make_node<AST::BeginNode>(analyze_sequence(body, environment, definition_context));
+    }
+
+    AST::ASTNode analyze_define(const std::vector<Datum>& elements,
+    Frame::CompileEnv& environment,bool def){
+        if(def == false || !environment.is_global()){
+            fail("define is only allowed at top level");
+        }
+        if(elements.size() < 3){
+            fail("define expects a name or function header and a value/body");
+        }
+        if(is_symbol(elements[1])){
+            if(elements.size() != 3){
+                fail("variable define expects exactly one value expression");
+            }
+            const std::string name = symbol_name(elements[1]);
+            int index = reserve_global(environment,name);
+            try{
+                AST::ASTNode val = analyze_expression(elements[2],environment,false);
+                return make_node<AST::DefineNode>(name,0,index,std::move(val));
+            }catch(...){//...表示捕获所有的异常类型
+                environment.remove_last();
+                throw;
+            }
+        }
+        if(is_pair(elements[1])){
+            const Datum& target = elements[1];
+            std::pair<Datum,Datum> cell = pair_cell(target);
+            if(!is_symbol(cell.first)){
+                fail("function name in define must be a symbol");
+            }
+            const std::string name = symbol_name(cell.first);
+            const std::vector<Datum>body(elements.begin()+2,elements.end());
+            if(body.empty()){
+                fail("function define needs at least one body expression");
+            }
+            const int index = reserve_global(environment,name);
+            try{
+                // 把 (define (f x) body) 看成 (define f (lambda (x) body))。
+                AST::ASTNode val = make_lambda(cell.second,body,environment);
+                return make_node<AST::DefineNode>(name,0,index,std::move(val));
+            }catch(...){
+                environment.remove_last();
+                throw;
+            }
+        }
+        fail("define target must be a symbol or a function header");
+    }
+
+    AST::ASTNode analyze_set(const std::vector<Datum>& elements,Frame::CompileEnv& environment){
+        if(elements.size() != 3){
+            fail("set! expects a variable and one value expression");
+        }
+        if(!is_symbol(elements[1])){
+            fail("set! expects a variable and one value expression");
+        }
+        const std::string name = symbol_name(elements[1]);
+        const std::pair<int,int> loc = environment.resolve(name);
+        if(loc.first < 0){
+            fail("set! of unbound variable: " + name);
+        }
+        AST::ASTNode val = analyze_expression(elements[2],environment,false);
+        return make_node<AST::SetNode>(name,loc.first,loc.second,std::move(val));
+    }
+
+    AST::ASTNode analyze_lambda_form(const std::vector<Datum>& elements,Frame::CompileEnv& environment){
+        if(elements.size() < 3){
+            fail("lambda expects formals and at least one body expression");
+        }
+        const std::vector<Datum> body(elements.begin() + 2,elements.end());
+        return make_lambda(elements[1],body,environment);
+    }
+
+    AST::ASTNode analyze_application(const std::vector<Datum>& elements,Frame::CompileEnv& environment){
+        AST::ASTNode function = analyze_expression(elements[0],environment,false);
+        std::vector<AST::ASTNode> arguments;
+        arguments.reserve(elements.size() - 1);
+        for(std::size_t i=1;i<elements.size();i++){
+            arguments.push_back(analyze_expression(elements[i],environment,false));
+        }
+        return make_node<AST::ApplicationNode>(std::move(function),std::move(arguments));
+    }
+
+    AST::ASTNode analyze_expression(const Datum& expression,Frame::CompileEnv& environment,bool def){
+        switch (expression.getType()) {
+        case Datum_Type::D_Boolean:
+        case Datum_Type::D_Integer:
+        case Datum_Type::D_Rational:
+        case Datum_Type::D_Character:
+        case Datum_Type::D_String:
+            return make_node<AST::LiteralNode>(expression);
+        // 符号是变量引用：立即解析成 (depth, index)。
+        case Datum_Type::D_Symbol: {
+            const std::string name = symbol_name(expression);
+            const std::pair<int, int> location = environment.resolve(name);
+            if (location.first < 0) {
+                fail("unbound variable: " + name);
+            }
+            return make_node<AST::VariableNode>(
+                name, location.first, location.second);
+        }
+        case Datum_Type::D_NIL:
+            fail("the empty list is not an expression");
+        case Datum_Type::D_Pair:
+            break;
+        default:
+            fail("this datum cannot be used as an expression");
+        }
+        const std::vector<Datum> elements = proper_list(expression, "expression");
+        if (is_symbol(elements[0])) {
+            const std::string head = symbol_name(elements[0]);
+            // 注意：这里的比较是“按名字”的，只有出现在表头才当特殊形式。
+            // 例如 (f quote) 里的 quote 只是普通变量引用。
+            if (head == "quote") {
+                return analyze_quote(elements);
+            }
+            if (head == "if") {
+                return analyze_if(elements, environment);
+            }
+            if (head == "begin") {
+                return analyze_begin(elements, environment, def);
+            }
+            if (head == "define") {
+                return analyze_define(elements, environment, def);
+            }
+            if (head == "set!") {
+                return analyze_set(elements, environment);
+            }
+            if (head == "lambda") {
+                return analyze_lambda_form(elements, environment);
+            }
+        }
+        // 表头不是特殊形式 -> 过程调用。
+        return analyze_application(elements, environment);
+    }
 }
 
 namespace Analyzer {
-    AST::ASTNode analyze(const Datum_Utility::Datum&, Frame::CompileEnv&)
+    AST::ASTNode analyze(const Datum_Utility::Datum& datum, Frame::CompileEnv& environment)
     {
         // TODO Analyzer: design the AST and analyze the core language.
-        throw SchemeException::Analyzer_Error("Analyzer implementation is incomplete");
+        return analyze_expression(datum,environment,true);
     }
 }
 

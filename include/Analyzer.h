@@ -30,7 +30,7 @@ namespace AST {
         Evaluator::EvalResult eval(Frame::Env&, bool) const override;
     private:
         Datum_Utility::Datum value_;
-    }
+    };
 
     class QuoteNode final : public ASTNodeBase {
     public:
