@@ -4,6 +4,11 @@
 #include "Datum.h"
 #include "Evaluator.h"
 #include "Frame.h"
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include <memory>
 

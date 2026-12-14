@@ -1,7 +1,9 @@
 #include "Frame.h"
-
+#include "Exception.h"
 #include <algorithm>
+#include <cstddef>
 #include <stdexcept>
+#include <utility>
 
 namespace Frame {
     namespace {
@@ -73,27 +75,52 @@ namespace Frame {
         root->introduced_aliases.insert_or_assign(introduced, original);
     }
 
-    Env::Env(std::shared_ptr<Env>)
-    {
-        // TODO Evaluation: initialize a runtime frame and its enclosing environment.
-        throw std::logic_error("Runtime environment is not implemented");
-    }
+    Env::Env(std::shared_ptr<Env> tmp):parent(std::move(tmp)){}
 
-    Datum_Utility::Datum Env::get(int, int) const
+    Datum_Utility::Datum Env::get(int depth, int index) const
     {
         // TODO Evaluation: retrieve the binding at the lexical address.
-        throw std::logic_error("Runtime environment lookup is not implemented");
+        if (depth < 0) {
+            throw SchemeException::Evaluator_Error("negative environment depth");
+        }
+        // 沿 parent 走 depth 层。
+        const Env* environment = this;
+        for (int i = 0; i < depth; ++i) {
+            if (!environment->parent) {
+                throw SchemeException::Evaluator_Error(
+                    "environment depth exceeds the outermost frame");
+            }
+            environment = environment->parent.get();
+        }
+        if (index < 0 || static_cast<std::size_t>(index) >= environment->slots.size()) {
+            throw SchemeException::Evaluator_Error("variable slot index out of range");
+        }
+        return environment->slots[static_cast<std::size_t>(index)];
     }
 
-    void Env::set(int, int, Datum_Utility::Datum)
+    void Env::set(int depth, int index, Datum_Utility::Datum value)
     {
         // TODO Evaluation: update the binding at the lexical address.
-        throw std::logic_error("Runtime environment assignment is not implemented");
+        if (depth < 0) {
+            throw SchemeException::Evaluator_Error("negative environment depth");
+        }
+        Env* environment = this;
+        for (int i = 0; i < depth; ++i) {
+            if (!environment->parent) {
+                throw SchemeException::Evaluator_Error(
+                    "environment depth exceeds the outermost frame");
+            }
+            environment = environment->parent.get();
+        }
+        if (index < 0 || static_cast<std::size_t>(index) >= environment->slots.size()) {
+            throw SchemeException::Evaluator_Error("variable slot index out of range");
+        }
+        environment->slots[static_cast<std::size_t>(index)] = std::move(value);
     }
 
-    void Env::add(Datum_Utility::Datum)
+    void Env::add(Datum_Utility::Datum value)
     {
         // TODO Evaluation: add a binding in the current frame.
-        throw std::logic_error("Runtime environment binding is not implemented");
+        slots.push_back(std::move(value));
     }
 }

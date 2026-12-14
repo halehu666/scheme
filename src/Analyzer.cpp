@@ -1,7 +1,15 @@
 #include "Analyzer.h"
 #include "Exception.h"
 
+#include <algorithm>
+#include <climits>
+#include <cstddef>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
 #include <utility>
+#include <vector>
 
 namespace AST {
     ASTNode::ASTNode(ASTNodeBase* value) : root(value) {}
@@ -164,7 +172,7 @@ namespace{
         return make_node<AST::QuoteNode>(elements[1]);
     }
 
-    AST::ASTNode analyze_if(const std::vector<Datum>& elements,Frame::CompileEnv environment){
+    AST::ASTNode analyze_if(const std::vector<Datum>& elements,Frame::CompileEnv& environment){
         if(elements.size() != 3 && elements.size() != 4){
             fail("if expects a test, a consequent, and an optional alternative");
         }
@@ -332,34 +340,80 @@ namespace Analyzer {
 }
 
 namespace AST{
+    namespace{
+        using namespace Datum_Utility;
+        Datum make_void(){
+            return Datum(new VoidDatum());
+        }
+
+        bool is_false(const Datum& datum){
+            if(datum.getType() != Datum_Type::D_Boolean){
+                return false;
+            }
+            return !std::static_pointer_cast<BooleanDatum>(datum.base)->value;
+        }
+
+        long long gcd_abs(long long a,long long b){
+            if(a < 0) a = -a;
+            if(b < 0) b = -b;
+            while(b != 0){
+                const long long r = a % b;
+                a = b;
+                b = r;
+            }
+            return a == 0 ? 1 : a;//注意
+        }
+
+        Datum normalize_number(const Datum& datum){
+            if(datum.getType() != Datum_Type::D_Rational){
+                return datum;
+            }
+            const auto frac = std::static_pointer_cast<RationalNumberDatum>(datum.base)->value;
+            long long fz = frac.first;
+            long long fm = frac.second;
+            if(fm == 0){
+                throw SchemeException::Evaluator_Error("rational with zero denominator");
+            }
+            if(fm < 0){
+                fm = - fm;
+                fz = - fz;
+            }
+            long long gcd = gcd_abs(fz,fm);
+            fz /= gcd;
+            fm /= gcd;
+            if(fz > INT_MAX || fz < INT_MIN || fm > INT_MAX){
+                throw SchemeException::Evaluator_Error("integer overflow");
+            }
+            if(fm == 1) return Datum(new IntegerDatum(static_cast<int>(fz)));
+            return Datum(new RationalNumberDatum(std::make_pair(
+            static_cast<int>(fz),static_cast<int>(fm))));
+        }
+    }
     LiteralNode::LiteralNode(Datum_Utility::Datum value)
         : value_(std::move(value))
     {}
     Evaluator::EvalResult LiteralNode::eval(Frame::Env&, bool) const
+    //没有变量传入是可以的，定义了但不用
     {
         // TODO（Subtask 3）：字面量求值就是它自己：
-        //     return Evaluator::EvalResult(value_);
-        throw std::logic_error("TODO Evaluation: LiteralNode::eval is not implemented");
+        return Evaluator::EvalResult(normalize_number(value_));
     }
-        QuoteNode::QuoteNode(Datum_Utility::Datum datum)
+    QuoteNode::QuoteNode(Datum_Utility::Datum datum)
         : datum_(std::move(datum))
     {}
     Evaluator::EvalResult QuoteNode::eval(Frame::Env&, bool) const
     {
         // TODO（Subtask 3）：quote 返回被引用的 datum，不求值：
-        //     return Evaluator::EvalResult(datum_);
-        throw std::logic_error("TODO Evaluation: QuoteNode::eval is not implemented");
+        return Evaluator::EvalResult(datum_);
     }
-    // ---------------- VariableNode ----------------
     VariableNode::VariableNode(std::string name, int depth, int index)
         : name_(std::move(name)), depth_(depth), index_(index)
     {}
     Evaluator::EvalResult VariableNode::eval(Frame::Env& environment, bool) const
     {
         // TODO（Subtask 3）：按词法地址取值：
-        //     return Evaluator::EvalResult(environment.get(depth_, index_));
         (void)environment;   // 消除“参数未使用”的警告
-        throw std::logic_error("TODO Evaluation: VariableNode::eval is not implemented");
+        return Evaluator::EvalResult(environment.get(depth_, index_));
     }
     // ---------------- IfNode ----------------
     IfNode::IfNode(ASTNode test, ASTNode consequent, std::optional<ASTNode> alternative)
@@ -367,49 +421,62 @@ namespace AST{
           consequent_(std::move(consequent)),
           alternative_(std::move(alternative))
     {}
-    Evaluator::EvalResult IfNode::eval(Frame::Env&, bool) const
+    Evaluator::EvalResult IfNode::eval(Frame::Env& environment, bool tail_position) const
     {
-        // TODO（Subtask 3）：
-        //   1. 求值 test_（非尾位置）；
-        //   2. Scheme 只有 #f 为假，其余都为真；
-        //   3. 真 -> 求值 consequent_，假 -> 有 alternative_ 就求值它，
-        //      没有就返回 Void；
-        //   4. 被选中的分支使用外层传进来的 tail_position。
-        throw std::logic_error("TODO Evaluation: IfNode::eval is not implemented");
+        const Datum test = Evaluator::evaluate(*test_.get(),environment,false);
+        //这里test_是ASTNode，get（）直接得到了ASTNode中root（shared类型）所指向的对象
+        //(*ASTNodeBase) 再解引用返回ASTNodeBase
+        if(!is_false(test)){
+            return consequent_->eval(environment,tail_position);
+        }
+        if(alternative_){
+            return (*alternative_)->eval(environment,tail_position);
+        }
+        return Evaluator::EvalResult(make_void());
     }
     // ---------------- BeginNode ----------------
     BeginNode::BeginNode(std::vector<ASTNode> expressions)
         : expressions_(std::move(expressions))
     {}
-    Evaluator::EvalResult BeginNode::eval(Frame::Env&, bool) const
+    Evaluator::EvalResult BeginNode::eval(Frame::Env& environment, bool tail_position) const
     {
         // TODO（Subtask 3）：按顺序求值；除最后一个外都传 false，
-        // 最后一个传 tail_position，并把它的结果作为整个 begin 的结果。
-        throw std::logic_error("TODO Evaluation: BeginNode::eval is not implemented");
+        if(expressions_.size() == 0){
+            throw SchemeException::Evaluator_Error("empty begin");
+        }
+        for(std::size_t i=0;i<expressions_.size()-1;i++){
+            (void)Evaluator::evaluate(*expressions_[i].get(),environment,false);
+        }
+        return expressions_.back()->eval(environment,tail_position);
+        //.back()返回的是ASTNode类型，不是指针
     }
     // ---------------- DefineNode ----------------
     DefineNode::DefineNode(std::string name, int depth, int index, ASTNode value)
         : name_(std::move(name)), depth_(depth), index_(index), value_(std::move(value))
     {}
-    Evaluator::EvalResult DefineNode::eval(Frame::Env&, bool) const
+    Evaluator::EvalResult DefineNode::eval(Frame::Env& environment, bool) const
     {
-        // TODO（Subtask 3）：
-        //   Datum value = Evaluator::evaluate(*value_.get(), env, false);
-        //   env.add(value);          // 追加到全局帧末尾，顺序与 CompileEnv 对齐
-        //   return Evaluator::EvalResult(Datum(new VoidDatum()));
-        throw std::logic_error("TODO Evaluation: DefineNode::eval is not implemented");
+        Datum val = Evaluator::evaluate(*value_.get(),environment,false);
+        while(static_cast<int>(environment.slots.size()) < index_){
+            environment.add(make_void());
+        }
+        if(static_cast<int>(environment.slots.size()) == index_){
+            environment.add(std::move(val));
+        }
+        else{
+            environment.set(0,index_,std::move(val));
+        }
+        return Evaluator::EvalResult(make_void());
     }
     // ---------------- SetNode ----------------
     SetNode::SetNode(std::string name, int depth, int index, ASTNode value)
         : name_(std::move(name)), depth_(depth), index_(index), value_(std::move(value))
     {}
-    Evaluator::EvalResult SetNode::eval(Frame::Env&, bool) const
+    Evaluator::EvalResult SetNode::eval(Frame::Env& environment, bool) const
     {
-        // TODO（Subtask 3）：
-        //   Datum value = Evaluator::evaluate(*value_.get(), env, false);
-        //   env.set(depth_, index_, value);
-        //   return Evaluator::EvalResult(Datum(new VoidDatum()));
-        throw std::logic_error("TODO Evaluation: SetNode::eval is not implemented");
+        Datum val = Evaluator::evaluate(*value_.get(),environment,false);
+        environment.set(depth_,index_,std::move(val));
+        return Evaluator::EvalResult(make_void());
     }
     // ---------------- LambdaNode ----------------
     LambdaNode::LambdaNode(std::vector<std::string> parameters,
@@ -419,24 +486,37 @@ namespace AST{
           rest_parameter_(std::move(rest_parameter)),
           body_(std::move(body))
     {}
-    Evaluator::EvalResult LambdaNode::eval(Frame::Env&, bool) const
+    Evaluator::EvalResult LambdaNode::eval(Frame::Env& environment, bool) const
     {
-        // TODO（Subtask 3）：闭包 = 形参 + body + 捕获“定义时环境”：
-        //   auto closure = std::make_shared<Evaluator::ClosureProcedure>(
-        //       parameters_, rest_parameter_, body_, env.shared_from_this());
-        //   return Evaluator::EvalResult(Datum(closure));
-        throw std::logic_error("TODO Evaluation: LambdaNode::eval is not implemented");
+        // 闭包 = 形参 + body + 捕获“定义时的环境”。
+        // shared_from_this() 要求 Env 是由 shared_ptr 管理的：
+        // 全局环境是 make_shared 创建的，调用帧也是 make_shared 创建的。
+        auto closure = std::make_shared<Evaluator::ClosureProcedure>(
+            parameters_,
+            rest_parameter_,
+            body_,
+            environment.shared_from_this());
+        return Evaluator::EvalResult(Datum(closure));
     }
     // ---------------- ApplicationNode ----------------
     ApplicationNode::ApplicationNode(ASTNode function, std::vector<ASTNode> arguments)
         : function_(std::move(function)), arguments_(std::move(arguments))
     {}
-    Evaluator::EvalResult ApplicationNode::eval(Frame::Env&, bool) const
+    Evaluator::EvalResult ApplicationNode::eval(Frame::Env& environment, bool tail_position) const
     {
-        // TODO（Subtask 3）：
-        //   1. 求值 function_ 得到过程；
-        //   2. 从左到右求值 arguments_；
-        //   3. 如果处于尾位置，可以返回 TailCall；否则调用 Evaluator::apply。
-        throw std::logic_error("TODO Evaluation: ApplicationNode::eval is not implemented");
+        // 1. 先求值 operator，得到过程。
+        Datum function = Evaluator::evaluate(*function_.get(), environment, false);
+        // 2. 从左到右求值所有参数。
+        std::vector<Datum> arguments;
+        arguments.reserve(arguments_.size());
+        for (const ASTNode& argument : arguments_) {
+            arguments.push_back(
+                Evaluator::evaluate(*argument.get(), environment, false));
+        }
+        // 3. 调用过程。
+        // 本版本不做尾递归：tail_position 暂时不用；Bonus A 时可以在这里返回 TailCall。
+        (void)tail_position;
+        return Evaluator::EvalResult(
+            Evaluator::apply(function, arguments, environment));
     }
 }
