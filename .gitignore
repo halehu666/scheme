@@ -6,3 +6,6 @@
 !/Preview.md
 !/OurScheme.md
 /test/
+*:Zone.Identifier
+.idea/
+r5rs.pdf
