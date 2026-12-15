@@ -5,6 +5,13 @@
 #include <exception>
 #include <iostream>
 #include <memory>
+#include <cstdio>
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
+
 namespace{
     using namespace Datum_Utility;
     bool skip_trivia(Reader::CharStream& input){
@@ -51,10 +58,21 @@ namespace{
         std::cout << '\n';
     }
 
+    bool stdin_is_interactive(){
+    #ifdef _WIN32
+        return _isatty(_fileno(stdin)) != 0;
+    #else
+        return isatty(fileno(stdin)) != 0;
+    #endif
+    }
+
     void run_repl(Reader::CharStream& input,Frame::CompileEnv& compile_environment,
-    Frame::Env& environment){
+    Frame::Env& environment,bool interactive){
         Datum source(NilAccessor::nil_datum());
         while(true){
+            if(interactive){
+                std::cout << "scheme> " << std::flush;
+            }
             bool get_datum = false;
             try{
                 get_datum = read_next(input,source);
@@ -89,6 +107,6 @@ int main()
         return 1;
     }
     Reader::CharStream input(std::cin);
-    run_repl(input,compile_environment,*environment);
+    run_repl(input,compile_environment,*environment,stdin_is_interactive());
     return 0;
 }
