@@ -2,16 +2,15 @@
 #include "Evaluator.h"
 #include "Reader.h"
 #include <cctype>
+#include <cstdio>
 #include <exception>
 #include <iostream>
 #include <memory>
-#include <cstdio>
 #ifdef _WIN32
 #include <io.h>
 #else
 #include <unistd.h>
 #endif
-
 namespace{
     using namespace Datum_Utility;
     bool skip_trivia(Reader::CharStream& input){
@@ -28,7 +27,6 @@ namespace{
         }
         return false;
     }
-
     bool read_next(Reader::CharStream& input,Datum& value){
         if(!skip_trivia(input)){
             return false;
@@ -36,11 +34,9 @@ namespace{
         value = Reader::read_datum(input);
         return true;
     }
-
     void report_error(const std::exception& error){
         std::cerr << "ERROR: " << error.what() << '\n';
     }
-
     void recover_from_reader_error(Reader::CharStream& input){
         while (input.peek() != -1) {
             const int character = input.get();
@@ -49,7 +45,6 @@ namespace{
             }
         }
     }
-
     void print_result(const Datum& value){
         if (value.getType() == Datum_Type::D_Void) {
             return;
@@ -57,19 +52,28 @@ namespace{
         value.base->write(std::cout);
         std::cout << '\n';
     }
-
+    // 判断标准输入是否连接在交互式终端上。
+    //
+    // 为什么不能只看 std::cin：
+    //   std::cin 本身没有“是不是终端”的接口，必须取底层文件描述符，
+    //   再调用操作系统提供的 isatty。
+    //
+    // 返回：
+    //   true  —— stdin 是终端（人从键盘输入），此时应先打印提示符再阻塞读取；
+    //   false —— stdin 是管道或文件重定向（自动化测试），不打印提示符。
     bool stdin_is_interactive(){
-    #ifdef _WIN32
+#ifdef _WIN32
         return _isatty(_fileno(stdin)) != 0;
-    #else
+#else
         return isatty(fileno(stdin)) != 0;
-    #endif
+#endif
     }
-
     void run_repl(Reader::CharStream& input,Frame::CompileEnv& compile_environment,
-    Frame::Env& environment,bool interactive){
+    Frame::Env& environment, bool interactive){
         Datum source(NilAccessor::nil_datum());
         while(true){
+            // 交互终端：先打印并刷新提示符，再阻塞等待输入。
+            // 管道/文件重定向：不打印提示符，避免污染自动比较的输出。
             if(interactive){
                 std::cout << "scheme> " << std::flush;
             }
@@ -93,7 +97,6 @@ namespace{
         }
     }
 }
-
 int main()
 {
     // TODO main interactive loop: connect Reader, Analyzer and Evaluation.
