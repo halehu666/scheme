@@ -50,10 +50,6 @@ target_link_libraries(code
 
 set_target_properties(code PROPERTIES
     OUTPUT_NAME code
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}"
 )
-
-# 如果你们的 OJ 确实要求可执行文件出现在仓库根目录，取消下面注释：
-# set_target_properties(code PROPERTIES
-#     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}"
-# )
 
