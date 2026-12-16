@@ -1,5 +1,6 @@
 #include "Analyzer.h"
 #include "Evaluator.h"
+#include "Expander.h"
 #include "Reader.h"
 #include <cctype>
 #include <cstdio>
@@ -69,7 +70,7 @@ namespace{
 #endif
     }
     void run_repl(Reader::CharStream& input,Frame::CompileEnv& compile_environment,
-    Frame::Env& environment, bool interactive){
+    Frame::Env& environment, bool interactive, Expander::Expander& expander){
         Datum source(NilAccessor::nil_datum());
         while(true){
             // 交互终端：先打印并刷新提示符，再阻塞等待输入。
@@ -87,7 +88,16 @@ namespace{
             }
             if(!get_datum) break;
             try{
-                const auto ast = Analyzer::analyze(source,compile_environment);
+                // Subtask 5：先展开派生语法和宏，再把结果交给 Analyzer。
+                // 宏定义只注册、不产生运行时表达式，所以 expand_top_level 返回
+                // nullopt 时直接跳过，不分析、不求值、不打印。
+                const auto expanded = expander.expand_top_level(source);
+                if(!expanded){
+                    continue;
+                }
+                // 把本次宏展开产生的卫生性别名登记到编译期环境。
+                expander.register_aliases(compile_environment);
+                const auto ast = Analyzer::analyze(*expanded,compile_environment);
                 const auto value = Evaluator::evaluate(*ast.get(),environment,true);
                 //只用于输出不用于计算，是尾位置
                 print_result(value);
@@ -99,8 +109,6 @@ namespace{
 }
 int main()
 {
-    // TODO main interactive loop: connect Reader, Analyzer and Evaluation.
-    // After Subtask 5, expand each datum before analysis.
     Frame::CompileEnv compile_environment;
     std::shared_ptr<Frame::Env> environment;
     try{
@@ -110,6 +118,8 @@ int main()
         return 1;
     }
     Reader::CharStream input(std::cin);
-    run_repl(input,compile_environment,*environment,stdin_is_interactive());
+    // Expander 必须跨输入长期存在：宏定义和别名要保留。
+    Expander::Expander expander;
+    run_repl(input,compile_environment,*environment,stdin_is_interactive(),expander);
     return 0;
 }
