@@ -106,7 +106,7 @@ namespace Lexer {
     {
         // TODO Reader: Which whitespace and punctuation characters delimit tokens?
         switch(ch){
-            case ' ': case '\t': case '\n': case '\r': case '\v':
+            case ' ': case '\t': case '\n': case '\r': case '\v': case '\f': 
             case '(': case ')':
             case '"':
             case ';':
