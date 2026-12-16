@@ -515,7 +515,12 @@ namespace AST{
         }
         // 3. 调用过程。
         // 本版本不做尾递归：tail_position 暂时不用；Bonus A 时可以在这里返回 TailCall。
-        (void)tail_position;
+        if (tail_position) {
+            return Evaluator::EvalResult::tail_call(
+            std::move(function),
+            std::move(arguments),
+            environment.shared_from_this());
+        }
         return Evaluator::EvalResult(
             Evaluator::apply(function, arguments, environment));
     }

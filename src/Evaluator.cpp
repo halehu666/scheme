@@ -513,21 +513,40 @@ namespace Evaluator {
         if(auto* val = std::get_if<Datum>(&res.result)){
             return *val;
         }
-        throw std::logic_error("tail calls are not implemented (bonus A)");
+         // 尾调用：交给 apply 的循环继续执行。
+        TailCall call = std::move(std::get<TailCall>(res.result));
+        return apply(call.procedure, call.arguments, *call.environment);
     }
 
     Datum apply(const Datum& procedure, const std::vector<Datum>& arguments, Env& environment)
     {
-        // TODO Evaluation: validate and invoke a procedure.
-        if(procedure.getType() != Datum_Type::D_Primitive && procedure.getType() != Datum_Type::D_Closure){
-            type_error("application", "a procedure");
+            Datum current_procedure = procedure;
+        std::vector<Datum> current_arguments = arguments;
+        std::shared_ptr<Env> current_environment = environment.shared_from_this();
+
+        while (true) {
+            // 每次调用前都检查它是不是过程。
+            if (current_procedure.getType() != Datum_Type::D_Primitive
+            && current_procedure.getType() != Datum_Type::D_Closure) {
+                type_error("application", "a procedure");
+            }
+
+            const auto proc = std::static_pointer_cast<ProcedureDatum>(
+            current_procedure.base);
+
+            EvalResult res = proc->apply(current_arguments, *current_environment);
+
+             // 普通返回值：结束。
+            if (auto* value = std::get_if<Datum>(&res.result)) {
+                return *value;
+            }
+
+            // 尾调用：更新成下一次要调用的过程、参数、环境，然后继续循环。
+            TailCall call = std::move(std::get<TailCall>(res.result));
+            current_procedure = std::move(call.procedure);
+            current_arguments = std::move(call.arguments);
+            current_environment = std::move(call.environment);
         }
-        const auto tmp = static_pointer_cast<ProcedureDatum>(procedure.base);
-        EvalResult res = tmp -> apply(arguments,environment);
-        if(auto* val = std::get_if<Datum>(&res.result)){
-            return *val;
-        }
-        throw std::logic_error("tail calls are not implemented (bonus A)");
     }
     std::shared_ptr<Env> make_global_environment(CompileEnv& compile_environment)
     {
